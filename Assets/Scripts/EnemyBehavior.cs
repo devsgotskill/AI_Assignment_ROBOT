@@ -1,33 +1,49 @@
+using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Linq;
+using Unity.VisualScripting;
 using UnityEngine;
-
-[RequireComponent(typeof(EnemyController))]
 public class EnemyBehavior : MonoBehaviour
 {
-    EnemyController controller;
+    private List<Vector2Int> openSet = new List<Vector2Int>();
+    private HashSet<Vector2Int> closedSet = new HashSet<Vector2Int>();
+    private Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
+    private Dictionary<Vector2Int, float> gScore = new Dictionary<Vector2Int, float>();
+    private Dictionary<Vector2Int, float> fScore = new Dictionary<Vector2Int, float>();
+
     private void Awake()
     {
         // controller has the animations + moving + shooting
         controller = GetComponent<EnemyController>();
     }
+    EnemyController controller;
+    private Transform player;
 
     private void Start()
     {
         controller.InitializeController();
 
-        // imagine get path would be replaced with "GetDjikstraPath(player.transform.position);"
-        List<Vector2Int> path = GetPath(new Vector3(14, 0, -14));
+        GameObject playerObject = GameObject.FindGameObjectWithTag("Player");
 
+        if (playerObject == null)
+        {
+            Debug.LogError("Could not find Player!", this);
+            return;
+        }
+
+        player = playerObject.transform;
+
+        List<Vector2Int> path = GetPathToPlayer();
+        
         if (path.Count > 0)
         {
-            // You add a list of vector2int (the tiles position in gridspace) as the walk buffer.
-            // The controller will walk automatically once you add a path to it's buffer.
             controller.SetMoveBuffer(path);
         }
     }
     private void Update()
     {
+        if (player == null) return;
+
         // This is required to update the controller that moves the enemy and makes it shoot.
         controller.UpdateController();
 
@@ -36,7 +52,27 @@ public class EnemyBehavior : MonoBehaviour
         // Maybe update your statemachine here? ;)
         if (controller.moveBuffer.Count == 0)
         {
-            controller.SetMoveBuffer(GetPath(new Vector3(14, 0, -14)));
+            Vector2Int myPosition = controller.GetPosition(transform.position);
+            Vector2Int playerPosition = controller.GetPosition(player.position);
+
+            float distance = Vector2.Distance(myPosition, playerPosition);
+
+            if (distance >= 2f && distance <= 3f)
+            {
+                if (controller.shootBuffer.Count == 0)
+                {
+                    controller.AddShootBuffer(player.position);
+                }
+            }
+            else
+            {
+                List<Vector2Int> path = GetPathToPlayer();
+
+                if (path.Count > 0)
+                {
+                    controller.SetMoveBuffer(path);
+                }
+            }
         }
     }
 
@@ -112,5 +148,140 @@ public class EnemyBehavior : MonoBehaviour
         controller.AddShootBuffer(transform.position + new Vector3(0, 0, -10));
 
         return path;
+    }
+    private List<Vector2Int> FindAStarPath(Vector2Int start, Vector2Int goal)
+    {
+        openSet.Clear();
+        closedSet.Clear();
+        cameFrom.Clear();
+        gScore.Clear();
+        fScore.Clear();
+
+        openSet.Add(start);
+
+        gScore[start] = 0;
+        fScore[start] = Vector2.Distance(start, goal);
+
+        while (openSet.Count > 0)
+        {
+            Vector2Int current = openSet[0];
+            float lowestScore = fScore[current];
+
+            foreach (Vector2Int tile in openSet)
+            {
+                if (fScore[tile] < lowestScore)
+                {
+                    current = tile;
+                    lowestScore = fScore[tile];
+                }
+            }
+
+            if (current == goal)
+            {
+                return ReconstructPath(current, start);
+            }
+
+            openSet.Remove(current);
+            closedSet.Add(current);
+
+            List<Vector2Int> neighbors = controller.GetNeighbors(current);
+
+            foreach (Vector2Int neighbor in neighbors)
+            {
+                if (closedSet.Contains(neighbor))
+                    continue;
+
+                if (!controller.CanStep(current, neighbor))
+                    continue;
+
+                float tentativeGScore = gScore[current] + Vector2.Distance(current, neighbor);
+
+                if (!gScore.ContainsKey(neighbor) || tentativeGScore < gScore[neighbor])
+                {
+                    cameFrom[neighbor] = current;
+                    gScore[neighbor] = tentativeGScore;
+                    fScore[neighbor] = tentativeGScore + Vector2.Distance(neighbor, goal);
+
+                    if (!openSet.Contains(neighbor))
+                        openSet.Add(neighbor);
+                }
+            }
+        }
+
+        return new List<Vector2Int>();
+    }
+    private List<Vector2Int> ReconstructPath(Vector2Int current, Vector2Int start)
+    {
+        List<Vector2Int> path = new List<Vector2Int>();
+
+        while (current != start)
+        {
+            path.Add(current);
+            current = cameFrom[current];
+        }
+
+        path.Reverse();
+
+        return path;
+    }
+    private List<Vector2Int> GetPathToPlayer()
+    {
+        if (controller == null)
+        {
+            Debug.LogError("EnemyBehavior: EnemyController is missing!", this);
+            return new List<Vector2Int>();
+        }
+        if (player == null)
+        {
+            Debug.LogError("EnemyBehavior: Player reference is missing!", this);
+            return new List<Vector2Int>();
+        }
+
+        Vector2Int start = controller.GetPosition(transform.position);
+        Vector2Int playerPosition = controller.GetPosition(player.position);
+
+        List<Vector2Int> bestPath = new List<Vector2Int>();
+        float bestCost = float.MaxValue;
+
+        if (!controller.IsWalkable(start))
+            return bestPath;
+
+        for (int x = -3; x <= 3; x++)
+        {
+            for (int y = -3; y <= 3; y++)
+            {
+                Vector2Int goal = playerPosition + new Vector2Int(x, y);
+
+                float distance = Vector2.Distance(goal, playerPosition);
+
+                if (distance < 2f || distance > 3f)
+                    continue;
+
+                if (!controller.IsWalkable(goal))
+                    continue;
+
+                List<Vector2Int> path = FindAStarPath(start, goal);
+
+                if (path.Count == 0)
+                    continue;
+
+                float cost = 0f;
+                Vector2Int previous = start;
+
+                foreach (Vector2Int tile in path)
+                {
+                    cost += Vector2.Distance(previous, tile);
+                    previous = tile;
+                }
+
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestPath = path;
+                }
+            }
+        }
+
+        return bestPath;
     }
 }
